@@ -1,3 +1,19 @@
+> [!IMPORTANT]
+> **This is the Kubo build of [pkcprotocol](https://github.com/pkcprotocol).** It is the Kubo that [pkc-js](https://github.com/pkcprotocol/pkc-js) nodes are tested against and shipped with.
+>
+> **Why a fork.** Upstream [ipfs/kubo](https://github.com/ipfs/kubo) has had no dedicated maintainer since Shipyard's IPFS maintenance work [ended on September 30, 2026](https://ipshipyard.com/blog/2026-the-end-of-ipfs-at-shipyard/) (see "Maintainer Info" in the upstream README). A pkc-js node hosts tens of thousands of communities on one Kubo, and at that size it needs changes in Kubo itself. Here they ship when they are ready.
+>
+> **What it is.** An upstream release tag plus the patches in the table below, nothing else. Every patch is also proposed upstream, and is dropped from this branch once an upstream release has it. Releases are named after the upstream release they are built from: `v0.43.2-pkc.1` is upstream `v0.43.2` with the first set of patches.
+>
+> | Patch | Why | Upstream |
+> |---|---|---|
+> | The RPC API accepts cleartext HTTP/2 (h2c) next to HTTP/1.1 | Over HTTP/1.1 each `pubsub sub` holds a TCP connection of its own, and a client runs out of local ports at about 28,000 topics. Over HTTP/2, 250 share one connection. | [ipfs/kubo#11503](https://github.com/ipfs/kubo/issues/11503), [ipfs/kubo#11504](https://github.com/ipfs/kubo/pull/11504) |
+> | `go-ipfs-cmds` does not ask to close an HTTP/2 connection | Without it one request with an unread body ends the connection for every other request on it. | [ipfs/go-ipfs-cmds#357](https://github.com/ipfs/go-ipfs-cmds/pull/357) |
+>
+> **Branches.** `pkc` is this build. `master` follows upstream and is not changed here. Binaries for every platform upstream publishes are on the [releases page](https://github.com/pkcprotocol/kubo/releases), with the same file names, so `KUBO_RELEASES_URL=https://github.com/pkcprotocol/kubo/releases` makes the `kubo` npm package install them.
+>
+> Everything below this notice is the upstream README.
+
 <h1 align="center">
   <br>
   <a href="https://github.com/ipfs/kubo/blob/master/docs/logo/"><img src="https://user-images.githubusercontent.com/157609/250148884-d6d12db8-fdcf-4be3-8546-2550b69845d8.png" alt="Kubo logo" title="Kubo logo" width="200"></a>

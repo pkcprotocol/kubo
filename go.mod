@@ -278,3 +278,5 @@ exclude (
 	github.com/ipfs/go-ipfs-cmds v2.0.1+incompatible
 	github.com/libp2p/go-libp2p v6.0.23+incompatible
 )
+
+replace github.com/ipfs/go-ipfs-cmds => github.com/pkcprotocol/go-ipfs-cmds v0.16.2-0.20261208073427-01c1840589cc

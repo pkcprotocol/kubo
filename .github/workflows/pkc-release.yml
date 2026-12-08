@@ -1,0 +1,87 @@
+# Builds the pkcprotocol release of Kubo: the archives upstream publishes, under the same names, so that the kubo npm
+# package can install them from this repository's releases. Runs for a tag like v0.43.2-pkc.1. Started by hand it
+# only builds, and the archives are kept as artifacts of the run.
+name: PKC release
+
+on:
+  push:
+    tags:
+      - 'v*-pkc.*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - darwin-amd64
+          - darwin-arm64
+          - freebsd-amd64
+          - linux-amd64
+          - linux-arm64
+          - linux-riscv64
+          - openbsd-amd64
+          - windows-amd64
+          - windows-arm64
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Build and package
+        env:
+          TARGET: ${{ matrix.target }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          GOOS="${TARGET%-*}"
+          GOARCH="${TARGET#*-}"
+          if [ "$REF_TYPE" = tag ]; then VERSION="$REF_NAME"; TAGGED="$REF_NAME"; else VERSION="v0.0.0-$(git rev-parse --short HEAD)"; TAGGED=""; fi
+          EXT=""; [ "$GOOS" = windows ] && EXT=".exe"
+          mkdir -p out/kubo dist
+          CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build -trimpath \
+            -ldflags="-X github.com/ipfs/kubo.CurrentCommit=$(git rev-parse --short HEAD) -X github.com/ipfs/kubo.taggedRelease=$TAGGED -X github.com/ipfs/kubo.buildOrigin=github.com/${GITHUB_REPOSITORY}" \
+            -o "out/kubo/ipfs$EXT" ./cmd/ipfs
+          cp cmd/ipfs/dist/LICENSE cmd/ipfs/dist/LICENSE-APACHE cmd/ipfs/dist/LICENSE-MIT cmd/ipfs/dist/README.md out/kubo/
+          [ "$GOOS" = windows ] || cp cmd/ipfs/dist/install.sh out/kubo/
+          if [ "$GOOS" = windows ]; then
+            ARCHIVE="kubo_${VERSION}_${TARGET}.zip"
+            (cd out && zip -q -r "../dist/$ARCHIVE" kubo)
+          else
+            ARCHIVE="kubo_${VERSION}_${TARGET}.tar.gz"
+            tar -C out -czf "dist/$ARCHIVE" kubo
+          fi
+          (cd dist && sha512sum "$ARCHIVE" > "$ARCHIVE.sha512")
+          cat "dist/$ARCHIVE.sha512"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: kubo-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          UPSTREAM="${TAG%-pkc.*}"
+          gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --title "$TAG" \
+            --notes "Kubo ${UPSTREAM} with the pkcprotocol patches listed in the [README](https://github.com/${GITHUB_REPOSITORY}/blob/${TAG}/README.md). Upstream notes: https://github.com/ipfs/kubo/releases/tag/${UPSTREAM}"
