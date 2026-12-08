@@ -1,19 +1,77 @@
-# Builds the pkcprotocol release of Kubo: the archives upstream publishes, under the same names, so that the kubo npm
-# package can install them from this repository's releases. Runs for a tag like v0.43.2-pkc.1. Started by hand it
-# only builds, and the archives are kept as artifacts of the run.
+# Releases the pkcprotocol build of Kubo on every push to the pkc branch, the way pkc-js releases on every push to
+# master. The tag is v<upstream>-pkc.<n>: <upstream> is CurrentVersionNumber in version.go (the upstream release the
+# branch is built on) and <n> is one more than the last pkc release of that upstream version. The release has the
+# archives upstream publishes, under the same names, so that the kubo npm installer can use them; pkcprotocol/npm-kubo
+# then publishes @pkcprotocol/kubo of the same version on its own (it looks for new releases every 15 minutes).
+#
+# Pull requests into pkc run upstream's full test suite (gotest, sharness and the rest run on every pull request).
+# A push runs the h2c test and the tests of the HTTP server before it releases.
+#
+# Started by hand it only builds and tests, and keeps the archives as artifacts of the run.
 name: PKC release
 
 on:
   push:
-    tags:
-      - 'v*-pkc.*'
+    branches:
+      - pkc
+    paths-ignore:
+      - '**/*.md'
   workflow_dispatch:
+
+# one release at a time, never cancelled, so that two pushes cannot take the same number
+concurrency:
+  group: pkc-release
+  cancel-in-progress: false
 
 permissions:
   contents: write
 
 jobs:
+  version:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.next.outputs.tag }}
+      release: ${{ steps.next.outputs.release }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: next
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          UPSTREAM=$(sed -n 's/^const CurrentVersionNumber = "\(.*\)"$/\1/p' version.go)
+          case "$UPSTREAM" in
+            ""|*-dev*) echo "::error::version.go has no release version ($UPSTREAM): the pkc branch must be built on an upstream release tag"; exit 1 ;;
+          esac
+          if EXISTING=$(git tag --points-at HEAD --list "v${UPSTREAM}-pkc.*" | head -1) && [ -n "$EXISTING" ]; then
+            echo "This commit is already released as $EXISTING"
+            echo "release=false" >> "$GITHUB_OUTPUT"
+            echo "tag=$EXISTING" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          LAST=$(git tag --list "v${UPSTREAM}-pkc.*" | sed "s/^v${UPSTREAM}-pkc\.//" | grep -E '^[0-9]+$' | sort -n | tail -1)
+          TAG="v${UPSTREAM}-pkc.$(( ${LAST:-0} + 1 ))"
+          echo "Next release: $TAG"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          if [ "$EVENT" = push ]; then echo "release=true" >> "$GITHUB_OUTPUT"; else echo "release=false" >> "$GITHUB_OUTPUT"; fi
+
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: make build
+      - run: go test ./core/corehttp/... -count=1
+      - run: go test ./test/cli/ -run 'TestRPCOverH2C' -count=1
+
   build:
+    needs: version
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -37,17 +95,15 @@ jobs:
       - name: Build and package
         env:
           TARGET: ${{ matrix.target }}
-          REF_TYPE: ${{ github.ref_type }}
-          REF_NAME: ${{ github.ref_name }}
+          VERSION: ${{ needs.version.outputs.tag }}
         run: |
           set -euo pipefail
           GOOS="${TARGET%-*}"
           GOARCH="${TARGET#*-}"
-          if [ "$REF_TYPE" = tag ]; then VERSION="$REF_NAME"; TAGGED="$REF_NAME"; else VERSION="v0.0.0-$(git rev-parse --short HEAD)"; TAGGED=""; fi
           EXT=""; [ "$GOOS" = windows ] && EXT=".exe"
           mkdir -p out/kubo dist
           CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build -trimpath \
-            -ldflags="-X github.com/ipfs/kubo.CurrentCommit=$(git rev-parse --short HEAD) -X github.com/ipfs/kubo.taggedRelease=$TAGGED -X github.com/ipfs/kubo.buildOrigin=github.com/${GITHUB_REPOSITORY}" \
+            -ldflags="-X github.com/ipfs/kubo.CurrentCommit=$(git rev-parse --short HEAD) -X github.com/ipfs/kubo.taggedRelease=$VERSION -X github.com/ipfs/kubo.buildOrigin=github.com/${GITHUB_REPOSITORY}" \
             -o "out/kubo/ipfs$EXT" ./cmd/ipfs
           cp cmd/ipfs/dist/LICENSE cmd/ipfs/dist/LICENSE-APACHE cmd/ipfs/dist/LICENSE-MIT cmd/ipfs/dist/README.md out/kubo/
           [ "$GOOS" = windows ] || cp cmd/ipfs/dist/install.sh out/kubo/
@@ -67,8 +123,8 @@ jobs:
           if-no-files-found: error
 
   release:
-    if: github.ref_type == 'tag'
-    needs: build
+    needs: [version, test, build]
+    if: needs.version.outputs.release == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -79,9 +135,9 @@ jobs:
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ needs.version.outputs.tag }}
         run: |
           set -euo pipefail
           UPSTREAM="${TAG%-pkc.*}"
-          gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --title "$TAG" \
+          gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$TAG" \
             --notes "Kubo ${UPSTREAM} with the pkcprotocol patches listed in the [README](https://github.com/${GITHUB_REPOSITORY}/blob/${TAG}/README.md). Upstream notes: https://github.com/ipfs/kubo/releases/tag/${UPSTREAM}"
