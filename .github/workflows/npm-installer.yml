@@ -1,6 +1,6 @@
-# Installs the npm package in npm/ (@pkcprotocol/kubo) the way a consumer would and runs the binary through both the
-# `ipfs` command and the package's path() API, on every OS we publish binaries for. The installer has
-# platform-specific code (Windows deletes and replaces files in bin/), so Linux alone does not cover it.
+# Tests the npm package in npm/ (@pkcprotocol/kubo): runs its test suite, and installs it the way a consumer would and
+# runs the binary through both the `ipfs` command and the package's path() API, on every OS we publish binaries for.
+# The installer has platform-specific code (on Windows it links ipfs.exe), so Linux alone does not cover it.
 #
 # The package in the repository has a placeholder version, so it is packed at the latest published version, whose
 # binaries exist in the pkcprotocol/kubo releases.
@@ -25,6 +25,30 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  test:
+    name: npm test on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+        working-directory: npm
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      # The tests download the binary for the version in package.json, which is a placeholder in the repository
+      - name: Set the latest published version
+        run: npm version "$(npm view @pkcprotocol/kubo version)" --no-git-tag-version
+      - run: npm install --ignore-scripts
+      - run: npm run lint
+      - run: npm test
+
   install:
     name: ${{ matrix.os }} (scripts ${{ matrix.scripts }})
     strategy:

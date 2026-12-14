@@ -33,12 +33,15 @@ test('Ensure kubo defined in package.json is fetched on dependency install', asy
   t.ok(expectedVersion === fetchedVersion, `package.json versions match '${expectedVersion}'`)
 
   // confirm binary is correct
-  const binary = path.join(exampleProjectRoot, 'node_modules', 'kubo', 'bin', 'ipfs')
+  // On Windows bin/ipfs is a node script; the binary is linked next to it as bin/ipfs.exe
+  const binary = path.join(exampleProjectRoot, 'node_modules', 'kubo', 'bin', process.platform === 'win32' ? 'ipfs.exe' : 'ipfs')
   const versionRes = execa.sync(binary, ['--version'], {
     cwd: exampleProjectRoot
   })
 
-  t.ok(versionRes.stdout === `ipfs version ${expectedVersion}`, `ipfs --version output match '${expectedVersion}'`)
+  // A pkcprotocol build reports the upstream release it is built from: 0.43.2-pkc.1 prints 0.43.2
+  const binaryVersion = expectedVersion.replace(/-pkc\.[0-9]+$/, '')
+  t.ok(versionRes.stdout === `ipfs version ${binaryVersion}`, `ipfs --version output match '${binaryVersion}'`)
 
   t.end()
 })
