@@ -12,7 +12,7 @@
 > | `ipfs pin ls` lists indirect pins from local blocks only | `pin ls --type=all` waited forever when a pin was removed, and its blocks deleted, while the listing ran. | [ipfs/kubo#11508](https://github.com/ipfs/kubo/issues/11508), [ipfs/kubo#11512](https://github.com/ipfs/kubo/pull/11512) |
 > | Open requests end when the node stops | A graceful stop took 30 s and exited with an error while a `pubsub sub` or another long-lived request was open. | [ipfs/kubo#11514](https://github.com/ipfs/kubo/issues/11514), [ipfs/kubo#11515](https://github.com/ipfs/kubo/pull/11515) |
 >
-> **Releases.** Every push to `pkc` is released, the way pkc-js releases every push to `master`: the workflow tests it, builds it and tags it `v<upstream>-pkc.<n>`, and [pkcprotocol/npm-kubo](https://github.com/pkcprotocol/npm-kubo) publishes `@pkcprotocol/kubo` of the same version within 15 minutes. Changes go in through pull requests into `pkc`, which run upstream's full test suite.
+> **Releases.** Every push to `pkc` is released, the way pkc-js releases every push to `master`: the workflow tests it, builds it and tags it `v<upstream>-pkc.<n>`, and publishes `@pkcprotocol/kubo` of the same version to npm from the installer in [`npm/`](npm/). Changes go in through pull requests into `pkc`, which run upstream's full test suite.
 >
 > **Branches.** `pkc` is this build. `master` follows upstream and is not changed here. Binaries for every platform upstream publishes are on the [releases page](https://github.com/pkcprotocol/kubo/releases), with the same file names, so `KUBO_RELEASES_URL=https://github.com/pkcprotocol/kubo/releases` makes the `kubo` npm package install them.
 >
