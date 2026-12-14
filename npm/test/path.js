@@ -11,10 +11,10 @@ if (process.platform === 'win32') {
 test('ensure ipfs bin path exists', function (t) {
   t.plan(4)
   fs.stat(ipfs, function (err, stats) {
-    t.error(err, 'ipfs bin should stat witout error')
+    t.error(err, 'ipfs bin should stat without error')
     cp.exec([ipfs, 'version'].join(' '), function (err, stdout, stderr) {
       t.error(err, 'ipfs runs without error')
-      t.true(stdout.indexOf('ipfs version') >= 0, 'ipfs version retreived')
+      t.true(stdout.indexOf('ipfs version') >= 0, 'ipfs version retrieved')
       t.false(stderr, 'no stderr output')
     })
   })
