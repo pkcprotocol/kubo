@@ -102,7 +102,7 @@ test('Ensure calling download function manually with static values works', async
     version: `v${version}`,
     platform: 'darwin',
     arch: 'arm64',
-    releasesUrl: 'https://github.com/ipfs/kubo/releases',
+    releasesUrl: 'https://github.com/pkcprotocol/kubo/releases',
     installPath: tempDir
   })
   console.log(kuboPath)
