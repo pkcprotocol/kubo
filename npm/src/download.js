@@ -280,10 +280,10 @@ async function download ({ version, platform, arch, installPath, releasesUrl = D
 async function link ({ depBin, version }) {
   let localBin = path.resolve(path.join(__dirname, '..', 'bin', 'ipfs'))
 
+  // On Windows, keep bin/ipfs: it is the JavaScript shim the `ipfs` command
+  // runs through (npm's ipfs.cmd launches it with node), and it finds
+  // kubo/ipfs.exe itself. The link goes next to it as bin/ipfs.exe.
   if (isWin) {
-    if (fs.existsSync(localBin)) {
-      fs.unlinkSync(localBin)
-    }
     localBin += '.exe'
   }
 
@@ -316,14 +316,6 @@ async function link ({ depBin, version }) {
     } else {
       throw err
     }
-  }
-
-  if (isWin) {
-    // On Windows, update the shortcut file to use the .exe
-    const cmdFile = path.join(__dirname, '..', '..', 'ipfs.cmd')
-
-    fs.writeFileSync(cmdFile, `@ECHO OFF
-  "%~dp0\\node_modules\\kubo\\bin\\ipfs.exe" %*`)
   }
 
   // test ipfs installed correctly.

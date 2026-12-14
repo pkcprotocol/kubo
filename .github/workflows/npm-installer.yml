@@ -1,0 +1,82 @@
+# Installs the npm package in npm/ (@pkcprotocol/kubo) the way a consumer would and runs the binary through both the
+# `ipfs` command and the package's path() API, on every OS we publish binaries for. The installer has
+# platform-specific code (Windows deletes and replaces files in bin/), so Linux alone does not cover it.
+#
+# The package in the repository has a placeholder version, so it is packed at the latest published version, whose
+# binaries exist in the pkcprotocol/kubo releases.
+name: npm installer
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'npm/**'
+      - '.github/workflows/npm-installer.yml'
+  pull_request:
+    paths:
+      - 'npm/**'
+      - '.github/workflows/npm-installer.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'push' && github.sha || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  install:
+    name: ${{ matrix.os }} (scripts ${{ matrix.scripts }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        # npm v12 makes install scripts opt-in, so both paths matter: the postinstall download, and the download on
+        # first use
+        scripts: [on, off]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Pack the package
+        working-directory: npm
+        run: |
+          set -euo pipefail
+          VERSION="$(npm view @pkcprotocol/kubo version)"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          npm version "$VERSION" --no-git-tag-version
+          npm pack --pack-destination "$RUNNER_TEMP"
+      - name: Install into a new project
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/project"
+          cd "$RUNNER_TEMP/project"
+          npm init -y > /dev/null
+          FLAGS=()
+          [ "${{ matrix.scripts }}" = off ] && FLAGS+=(--ignore-scripts)
+          npm install "${FLAGS[@]}" "$RUNNER_TEMP/pkcprotocol-kubo-$VERSION.tgz"
+          ls -la node_modules/@pkcprotocol/kubo/bin node_modules/.bin
+      - name: Run the ipfs command twice
+        working-directory: ${{ runner.temp }}/project
+        run: |
+          set -euo pipefail
+          # The first run may download the binary (scripts off); the second must still work after that
+          for run in 1 2; do
+            echo "--- run $run"
+            OUT="$(npx --no ipfs version)"
+            echo "$OUT"
+            [ "$OUT" = "ipfs version ${VERSION%-pkc.*}" ] || { echo "unexpected output"; exit 1; }
+          done
+      - name: Run the binary from path()
+        working-directory: ${{ runner.temp }}/project
+        run: |
+          set -euo pipefail
+          BIN="$(node -e "process.stdout.write(require('@pkcprotocol/kubo').path())")"
+          echo "path() = $BIN"
+          "$BIN" version
