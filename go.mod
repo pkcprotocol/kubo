@@ -280,3 +280,5 @@ exclude (
 )
 
 replace github.com/ipfs/go-ipfs-cmds => github.com/pkcprotocol/go-ipfs-cmds v0.16.2-0.20261208073427-01c1840589cc
+
+replace github.com/ipfs/boxo => github.com/pkcprotocol/boxo v0.43.1-0.20261214094038-41fdc118dee9
