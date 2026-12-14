@@ -9,6 +9,7 @@
 > |---|---|---|
 > | The RPC API accepts cleartext HTTP/2 (h2c) next to HTTP/1.1 | Over HTTP/1.1 each `pubsub sub` holds a TCP connection of its own, and a client runs out of local ports at about 28,000 topics. Over HTTP/2, 250 share one connection. | [ipfs/kubo#11503](https://github.com/ipfs/kubo/issues/11503), [ipfs/kubo#11504](https://github.com/ipfs/kubo/pull/11504) |
 > | `go-ipfs-cmds` does not ask to close an HTTP/2 connection | Without it one request with an unread body ends the connection for every other request on it. | [ipfs/go-ipfs-cmds#357](https://github.com/ipfs/go-ipfs-cmds/pull/357) |
+> | MFS keeps changes made while another `ipfs files` command flushes a parent directory (in `boxo`) | Communities sharing one Kubo each swap a directory under the MFS root. A `files mv` that returned success was lost in about 0.5% of swaps at 16 communities, and an open `files write` could keep the old content. | [ipfs/kubo#11509](https://github.com/ipfs/kubo/issues/11509), [ipfs/kubo#11494](https://github.com/ipfs/kubo/issues/11494), [ipfs/boxo#1229](https://github.com/ipfs/boxo/pull/1229) |
 >
 > **Releases.** Every push to `pkc` is released, the way pkc-js releases every push to `master`: the workflow tests it, builds it and tags it `v<upstream>-pkc.<n>`, and [pkcprotocol/npm-kubo](https://github.com/pkcprotocol/npm-kubo) publishes `@pkcprotocol/kubo` of the same version within 15 minutes. Changes go in through pull requests into `pkc`, which run upstream's full test suite.
 >
