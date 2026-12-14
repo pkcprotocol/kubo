@@ -51,7 +51,7 @@ func GossipSub(pubsubOptions ...pubsub.Option) any {
 }
 
 func newSeqnoValidator(ds datastore.Datastore) pubsub.ValidatorEx {
-	return pubsub.NewBasicSeqnoValidator(&seqnoStore{ds: ds}, slog.New(logging.SlogHandler()).With("logger", "pubsub"))
+	return newWindowedSeqnoValidator(&seqnoStore{ds: ds}, slog.New(logging.SlogHandler()).With("logger", "pubsub"))
 }
 
 // SeqnoStorePrefix is the datastore prefix for pubsub seqno validator state.
@@ -59,7 +59,8 @@ const SeqnoStorePrefix = "/pubsub/seqno/"
 
 // seqnoStore implements pubsub.PeerMetadataStore using the repo datastore.
 // It stores the maximum seen sequence number per peer to prevent message
-// cycles when network diameter exceeds the timecache span.
+// cycles when network diameter exceeds the timecache span. See
+// windowedSeqnoValidator for how the stored value is used.
 type seqnoStore struct {
 	ds datastore.Datastore
 }
@@ -67,7 +68,7 @@ type seqnoStore struct {
 var _ pubsub.PeerMetadataStore = (*seqnoStore)(nil)
 
 // Get returns the stored seqno for a peer, or (nil, nil) if the peer is unknown.
-// Returning (nil, nil) for unknown peers allows BasicSeqnoValidator to accept
+// Returning (nil, nil) for unknown peers allows the seqno validator to accept
 // the first message from any peer.
 func (s *seqnoStore) Get(ctx context.Context, p peer.ID) ([]byte, error) {
 	key := datastore.NewKey(SeqnoStorePrefix + p.String())

@@ -2862,11 +2862,25 @@ cleared on node restart.
 
 **Layer 2: Persistent Seqno Validator (per-peer)**
 
-For stronger deduplication, Kubo tracks the maximum sequence number seen from
-each peer and persists it to the datastore. Messages with sequence numbers
-lower than the recorded maximum are rejected. This prevents replay attacks and
+For stronger deduplication, Kubo tracks the sequence numbers seen from each
+peer and accepts each one at most once. This prevents replay attacks and
 handles message cycles in large networks where messages may take longer than
 the TimeCache TTL to propagate.
+
+One peer's messages do not always arrive in the order they were published:
+they are validated concurrently and can travel over different paths. Kubo
+therefore keeps, per peer, a window of the last 4096 sequence numbers below the
+highest one seen:
+
+- a sequence number above the highest one seen is accepted
+- a sequence number inside the window is accepted if it was not seen before
+- a sequence number below the window, or one seen before, is ignored
+
+Only the highest sequence number per peer is persisted to the datastore. After
+a restart it is the lower bound: no message from that peer with that sequence
+number or a lower one is accepted. Windows are kept in memory for the 8192
+most recently seen publishing peers (512 bytes each); a peer that falls out
+is treated the same way as after a restart.
 
 This layer survives node restarts. The state can be inspected or cleared using
 `ipfs pubsub reset` (for testing/recovery only).
