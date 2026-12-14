@@ -3,10 +3,13 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/ipfs/kubo/client/rpc"
 	"github.com/ipfs/kubo/test/cli/harness"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -52,8 +55,9 @@ func publishMessages(t *testing.T, publisher *harness.Node, topic string, n int)
 //
 // Layer 2: Per-peer seqno validator (persistent in datastore)
 //   - Stores max seen seqno per peer at /pubsub/seqno/<peerid>
-//   - Tested directly below: persistence, updates, reset, survives restart
-//   - Validator: go-libp2p-pubsub BasicSeqnoValidator
+//   - Tested directly below: persistence, updates, reset, survives restart,
+//     concurrent publishes
+//   - Validator: windowedSeqnoValidator in core/node/libp2p
 func TestPubsub(t *testing.T) {
 	t.Parallel()
 
@@ -399,5 +403,83 @@ func TestPubsub(t *testing.T) {
 
 		// Count should be the same (state persisted)
 		assert.Equal(t, beforeCount, afterCount, "seqno state should survive daemon restart")
+	})
+	// One peer's messages are validated concurrently, on the publisher and on
+	// the receiver, so a higher seqno is often validated before a lower one.
+	// The seqno validator must neither refuse those publishes ("validation
+	// ignored") nor drop the messages on the receiving node.
+	t.Run("concurrent publishes from one peer are all delivered", func(t *testing.T) {
+		t.Parallel()
+		h := harness.NewT(t)
+
+		nodes := h.NewNodes(2).Init()
+		nodes.ForEachPar(enablePubsub)
+		nodes = nodes.StartDaemons().Connect()
+		defer nodes.StopDaemons()
+
+		subscriberAPI, err := rpc.NewApi(nodes[0].APIAddr())
+		require.NoError(t, err)
+		publisherAPI, err := rpc.NewApi(nodes[1].APIAddr())
+		require.NoError(t, err)
+
+		const topic = "concurrent-publish-test"
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+		defer cancel()
+
+		sub, err := subscriberAPI.PubSub().Subscribe(ctx, topic)
+		require.NoError(t, err)
+		defer sub.Close()
+
+		received := make(chan string, 1024)
+		go func() {
+			for {
+				msg, err := sub.Next(ctx)
+				if err != nil {
+					return
+				}
+				received <- string(msg.Data())
+			}
+		}()
+
+		// publish until a message gets through, so the publisher knows about
+		// the subscription before the messages that are counted
+		require.Eventually(t, func() bool {
+			if err := publisherAPI.PubSub().Publish(ctx, topic, []byte("warmup")); err != nil {
+				return false
+			}
+			select {
+			case <-received:
+				return true
+			case <-time.After(200 * time.Millisecond):
+				return false
+			}
+		}, 30*time.Second, 10*time.Millisecond, "no message reached the subscriber")
+
+		const rounds, concurrency = 50, 10
+		want := make(map[string]struct{}, rounds*concurrency)
+		for r := range rounds {
+			var wg sync.WaitGroup
+			errs := make([]error, concurrency)
+			for c := range concurrency {
+				data := fmt.Sprintf("msg-%d-%d", r, c)
+				want[data] = struct{}{}
+				wg.Go(func() {
+					errs[c] = publisherAPI.PubSub().Publish(ctx, topic, []byte(data))
+				})
+			}
+			wg.Wait()
+			for c, err := range errs {
+				require.NoError(t, err, "publish %d of round %d was refused", c, r)
+			}
+		}
+
+		for len(want) > 0 {
+			select {
+			case data := <-received:
+				delete(want, data)
+			case <-time.After(10 * time.Second):
+				t.Fatalf("%d of %d published messages never reached the subscriber", len(want), rounds*concurrency)
+			}
+		}
 	})
 }
