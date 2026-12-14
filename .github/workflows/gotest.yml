@@ -16,7 +16,7 @@ concurrency:
 jobs:
   # Unit tests with coverage collection (uploaded to Codecov)
   unit-tests:
-    if: github.repository == 'ipfs/kubo' || github.event_name == 'workflow_dispatch'
+    if: github.repository == 'ipfs/kubo' || github.repository == 'pkcprotocol/kubo' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -89,7 +89,7 @@ jobs:
   # End-to-end integration/regression tests from test/cli
   # (Go-based replacement for legacy test/sharness shell scripts)
   cli-tests:
-    if: github.repository == 'ipfs/kubo' || github.event_name == 'workflow_dispatch'
+    if: github.repository == 'ipfs/kubo' || github.repository == 'pkcprotocol/kubo' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -152,7 +152,7 @@ jobs:
   # FUSE filesystem tests (require /dev/fuse and fusermount)
   # Runs both FUSE unit tests (./fuse/...) and CLI integration tests (./test/cli/fuse/...)
   fuse-tests:
-    if: github.repository == 'ipfs/kubo' || github.event_name == 'workflow_dispatch'
+    if: github.repository == 'ipfs/kubo' || github.repository == 'pkcprotocol/kubo' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     concurrency:
       group: fuse-tests-${{ github.repository }}
@@ -203,7 +203,7 @@ jobs:
 
   # Example tests (kubo-as-a-library)
   example-tests:
-    if: github.repository == 'ipfs/kubo' || github.event_name == 'workflow_dispatch'
+    if: github.repository == 'ipfs/kubo' || github.repository == 'pkcprotocol/kubo' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:

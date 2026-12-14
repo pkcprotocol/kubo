@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   go-build:
-    if: github.repository == 'ipfs/kubo' || github.event_name == 'workflow_dispatch'
+    if: github.repository == 'ipfs/kubo' || github.repository == 'pkcprotocol/kubo' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
