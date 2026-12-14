@@ -348,10 +348,15 @@ func (api *PinAPI) pinLsAll(ctx context.Context, typeStr string, detailed bool, 
 		var addErr error
 		walkingSet := cid.NewSet()
 		for _, k := range rkeys {
+			// Nodes reached from this root. They only count as walked,
+			// for the roots that follow, once this walk has completed: a
+			// walk that fails leaves nodes visited whose descendants were
+			// never read.
+			rootSet := cid.NewSet()
 			err = merkledag.Walk(
 				ctx, getLinks, k,
 				func(c cid.Cid) bool {
-					if !walkingSet.Visit(c) {
+					if walkingSet.Has(c) || !rootSet.Visit(c) {
 						return false
 					}
 					if emittedSet.Has(c) {
@@ -381,6 +386,12 @@ func (api *PinAPI) pinLsAll(ctx context.Context, typeStr string, detailed bool, 
 			}
 			if addErr != nil {
 				return addErr
+			}
+			if err = rootSet.ForEach(func(c cid.Cid) error {
+				walkingSet.Add(c)
+				return nil
+			}); err != nil {
+				return err
 			}
 		}
 	}
