@@ -1,8 +1,10 @@
 # Releases the pkcprotocol build of Kubo on every push to the pkc branch, the way pkc-js releases on every push to
 # master. The tag is v<upstream>-pkc.<n>: <upstream> is CurrentVersionNumber in version.go (the upstream release the
 # branch is built on) and <n> is one more than the last pkc release of that upstream version. The release has the
-# archives upstream publishes, under the same names, so that the kubo npm installer can use them; pkcprotocol/npm-kubo
-# then publishes @pkcprotocol/kubo of the same version on its own (it looks for new releases every 15 minutes).
+# archives upstream publishes, under the same names, so that the kubo npm installer can use them. The last job
+# publishes that installer, the package in npm/, as @pkcprotocol/kubo of the same version. It uses npm Trusted
+# Publishing (OIDC): the package's trusted publisher on npmjs.com is this repository and this workflow file, so keep
+# its name.
 #
 # Pull requests into pkc run upstream's full test suite (gotest, sharness and the rest run on every pull request).
 # A push runs the h2c test and the tests of the HTTP server before it releases.
@@ -141,3 +143,37 @@ jobs:
           UPSTREAM="${TAG%-pkc.*}"
           gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$TAG" \
             --notes "Kubo ${UPSTREAM} with the pkcprotocol patches listed in the [README](https://github.com/${GITHUB_REPOSITORY}/blob/${TAG}/README.md). Upstream notes: https://github.com/ipfs/kubo/releases/tag/${UPSTREAM}"
+
+  npm:
+    needs: [version, release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        working-directory: npm
+    steps:
+      - uses: actions/checkout@v7
+      # Node 24 ships an npm that supports Trusted Publishing
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: 'https://registry.npmjs.org'
+      - name: Publish @pkcprotocol/kubo
+        env:
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          VERSION="${TAG#v}"
+          if npm view "@pkcprotocol/kubo@${VERSION}" version > /dev/null 2>&1; then
+            echo "@pkcprotocol/kubo@${VERSION} is already published"
+            exit 0
+          fi
+          # package.json has a placeholder version in the repository
+          npm version "$VERSION" --no-git-tag-version
+          # install without the postinstall, which would download the binary into the checkout
+          npm install --ignore-scripts
+          # every version is a "-pkc.N" prerelease to npm, which then needs a tag
+          npm publish --access public --tag latest
