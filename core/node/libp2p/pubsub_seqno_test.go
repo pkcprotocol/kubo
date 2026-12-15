@@ -33,11 +33,15 @@ func TestWindowedSeqnoValidator(t *testing.T) {
 		require.NoError(t, err)
 		return p
 	}
-	newValidator := func(ds datastore.Datastore) func(peer.ID, uint64) pubsub.ValidationResult {
-		validate := newWindowedSeqnoValidator(&seqnoStore{ds: ds}, logger)
+	// newValidatorOn returns a validator on store, like the one of a node that just started.
+	newValidatorOn := func(store *SeqnoStore) func(peer.ID, uint64) pubsub.ValidationResult {
+		validate := newWindowedSeqnoValidator(store, logger)
 		return func(p peer.ID, seqno uint64) pubsub.ValidationResult {
 			return validate(ctx, p, seqnoMessage(p, seqno))
 		}
+	}
+	newValidator := func(ds datastore.Datastore) func(peer.ID, uint64) pubsub.ValidationResult {
+		return newValidatorOn(NewSeqnoStore(ds))
 	}
 	newDatastore := func() datastore.Datastore {
 		return syncds.MutexWrap(datastore.NewMapDatastore())
@@ -145,10 +149,12 @@ func TestWindowedSeqnoValidator(t *testing.T) {
 
 	t.Run("persists only the highest seqno", func(t *testing.T) {
 		ds := newDatastore()
-		validate := newValidator(ds)
+		store := NewSeqnoStore(ds)
+		validate := newValidatorOn(store)
 		p := newPeer(t)
 		require.Equal(t, pubsub.ValidationAccept, validate(p, base+5))
 		require.Equal(t, pubsub.ValidationAccept, validate(p, base+2))
+		require.NoError(t, store.Close(ctx))
 
 		val, err := ds.Get(ctx, datastore.NewKey(SeqnoStorePrefix+p.String()))
 		require.NoError(t, err)
@@ -159,10 +165,12 @@ func TestWindowedSeqnoValidator(t *testing.T) {
 	// persisted seqno may be accepted, seen before or not.
 	t.Run("persisted seqno is the floor after a restart", func(t *testing.T) {
 		ds := newDatastore()
-		validate := newValidator(ds)
+		store := NewSeqnoStore(ds)
+		validate := newValidatorOn(store)
 		p := newPeer(t)
 		require.Equal(t, pubsub.ValidationAccept, validate(p, base+5))
 		require.Equal(t, pubsub.ValidationAccept, validate(p, base+3))
+		require.NoError(t, store.Close(ctx))
 
 		validate = newValidator(ds)
 		require.Equal(t, pubsub.ValidationIgnore, validate(p, base+5))
@@ -185,16 +193,20 @@ func TestWindowedSeqnoValidator(t *testing.T) {
 		require.Equal(t, pubsub.ValidationAccept, validate(p, base+6))
 	})
 
-	// `ipfs pubsub reset` deletes the persisted seqno while the daemon runs.
-	t.Run("deleting the persisted seqno resets the peer", func(t *testing.T) {
-		ds := newDatastore()
-		validate := newValidator(ds)
-		p := newPeer(t)
+	// `ipfs pubsub reset` resets the store while the daemon runs.
+	t.Run("resetting the store resets the peer", func(t *testing.T) {
+		store := NewSeqnoStore(newDatastore())
+		validate := newValidatorOn(store)
+		p, other := newPeer(t), newPeer(t)
 		require.Equal(t, pubsub.ValidationAccept, validate(p, math.MaxUint64-1))
+		require.Equal(t, pubsub.ValidationAccept, validate(other, base))
 		require.Equal(t, pubsub.ValidationIgnore, validate(p, base))
 
-		require.NoError(t, ds.Delete(ctx, datastore.NewKey(SeqnoStorePrefix+p.String())))
+		deleted, err := store.Reset(ctx, p)
+		require.NoError(t, err)
+		require.EqualValues(t, 1, deleted)
 		require.Equal(t, pubsub.ValidationAccept, validate(p, base))
+		require.Equal(t, pubsub.ValidationIgnore, validate(other, base), "the other peer was not reset")
 	})
 
 	t.Run("handles the top of the seqno range", func(t *testing.T) {
@@ -207,7 +219,7 @@ func TestWindowedSeqnoValidator(t *testing.T) {
 	})
 
 	t.Run("ignores a message without a valid seqno", func(t *testing.T) {
-		validate := newWindowedSeqnoValidator(&seqnoStore{ds: newDatastore()}, logger)
+		validate := newWindowedSeqnoValidator(NewSeqnoStore(newDatastore()), logger)
 		p := newPeer(t)
 		for _, seqno := range [][]byte{nil, {}, {1, 2, 3}, make([]byte, 9)} {
 			m := &pubsub.Message{Message: &pb.Message{From: []byte(p), Seqno: seqno}}

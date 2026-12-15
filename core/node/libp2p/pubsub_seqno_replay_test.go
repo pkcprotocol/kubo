@@ -192,7 +192,7 @@ func TestSeqnoValidatorStopsReplayAfterSeenCacheExpiry(t *testing.T) {
 	t.Run("windowed seqno validator", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			delivered := run(t, func() pubsub.ValidatorEx {
-				return newWindowedSeqnoValidator(&seqnoStore{ds: syncds.MutexWrap(datastore.NewMapDatastore())}, logger)
+				return newWindowedSeqnoValidator(NewSeqnoStore(syncds.MutexWrap(datastore.NewMapDatastore())), logger)
 			})
 			for i, got := range delivered {
 				for data, n := range got {
