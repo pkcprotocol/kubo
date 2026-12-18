@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	cmdhttp "github.com/ipfs/go-ipfs-cmds/http"
 	"github.com/ipfs/kubo/test/cli/harness"
 	"github.com/stretchr/testify/require"
 )
@@ -77,6 +78,11 @@ func TestRPCGCDuringUploads(t *testing.T) {
 					}
 					if res.StatusCode != http.StatusOK {
 						return fmt.Errorf("%s: %s: %s", command, res.Status, msg)
+					}
+					// an error after the response started leaves the status at
+					// 200, and is reported in a trailer
+					if late := res.Trailer.Get(cmdhttp.StreamErrHeader); late != "" {
+						return fmt.Errorf("%s: %s", command, late)
 					}
 					if res.ProtoMajor != tc.proto {
 						return fmt.Errorf("%s: answered over %s", command, res.Proto)
