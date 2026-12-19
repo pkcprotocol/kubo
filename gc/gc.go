@@ -60,7 +60,8 @@ func toRawCids(set *cid.Set) (*cid.Set, error) {
 // blocks (and their descendants) are kept.
 //
 // GC returns once it has the GC lock. If ctx ends before that, the only
-// result is the error of [gclock.Lock].
+// result is the error of [gclock.Lock]. Whether ctx can end that wait depends
+// on the locker of bs, see [gclock.Lock].
 func GC(ctx context.Context, bs bstore.GCBlockstore, dstor dstore.Datastore, pn pin.Pinner, bestEffortRoots func(context.Context) ([]cid.Cid, error)) <-chan Result {
 	// A GC that waits for the lock does not hold up writes, and stops
 	// waiting when ctx ends.

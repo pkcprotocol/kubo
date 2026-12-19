@@ -55,14 +55,22 @@ type attempt struct {
 // Lock takes the GC lock of l, and gives up when ctx ends first.
 //
 // It reaches a [Locker] through any blockstore that wraps it. With another
-// [bstore.GCLocker] it waits for as long as that one's GCLock does.
+// [bstore.GCLocker] it waits for as long as that one's GCLock does, also
+// after ctx ended.
 func Lock(ctx context.Context, l bstore.GCLocker) (bstore.Unlocker, error) {
+	if ctx.Err() != nil {
+		return nil, gaveUpError(ctx)
+	}
 	a := &attempt{}
 	unlocker := l.GCLock(context.WithValue(ctx, mayGiveUp{}, a))
 	if a.gaveUp {
-		return nil, fmt.Errorf("gave up waiting for writes in progress: %w", context.Cause(ctx))
+		return nil, gaveUpError(ctx)
 	}
 	return unlocker, nil
+}
+
+func gaveUpError(ctx context.Context) error {
+	return fmt.Errorf("gave up waiting for writes in progress: %w", context.Cause(ctx))
 }
 
 // GCLock takes the GC lock. As [bstore.GCLocker] promises, it returns once
@@ -137,7 +145,9 @@ func (l *Locker) pinUnlock() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.pins--
-	if l.pins == 0 {
+	// pin locks that waited for the last GC, and do not hold the lock yet,
+	// go before the next GC. The last of them to unlock gives it the lock.
+	if l.pins == 0 && l.pinWaiters == 0 {
 		l.grantGC()
 	}
 }

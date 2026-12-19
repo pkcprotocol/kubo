@@ -132,6 +132,15 @@ func TestLock(t *testing.T) {
 		})
 	})
 
+	t.Run("does not take a free lock when the context ended", func(t *testing.T) {
+		l := New()
+		_, err := Lock(canceled(t), l)
+		require.ErrorIs(t, err, context.Canceled)
+
+		// nothing holds the lock
+		l.PinLock(t.Context()).Unlock(t.Context())
+	})
+
 	t.Run("GCLock itself waits for the lock after the context ended", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			l := New()

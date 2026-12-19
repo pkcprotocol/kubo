@@ -37,7 +37,8 @@ type RmBlocksOpts struct {
 // skip any pinned blocks.
 //
 // RmBlocks returns once it has the GC lock. If ctx ends before that, it
-// returns the error of [gclock.Lock] and removes nothing.
+// returns the error of [gclock.Lock] and removes nothing. Whether ctx can end
+// that wait depends on the locker of blocks, see [gclock.Lock].
 func RmBlocks(ctx context.Context, blocks bs.GCBlockstore, pins pin.Pinner, cids []cid.Cid, opts RmBlocksOpts) (<-chan any, error) {
 	// waiting for the lock does not hold up writes, and ends with ctx
 	unlocker, err := gclock.Lock(ctx, blocks)
