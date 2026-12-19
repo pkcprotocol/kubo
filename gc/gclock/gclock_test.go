@@ -94,10 +94,10 @@ func TestLocker(t *testing.T) {
 		first, second := l.PinLock(ctx), l.PinLock(ctx)
 		first.Unlock(ctx)
 		first.Unlock(ctx)
+		require.Equal(t, 1, l.pins)
 
-		_, err := Lock(canceled(t), l)
-		require.Error(t, err, "GC lock given while a pin lock is held")
 		second.Unlock(ctx)
+		require.Zero(t, l.pins)
 	})
 }
 
