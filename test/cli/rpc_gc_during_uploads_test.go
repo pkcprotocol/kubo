@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"errors"
 	"fmt"
@@ -20,11 +21,14 @@ import (
 // TestRPCGCDuringUploads checks that a "repo gc" that arrives while "add"
 // requests are uploading does not block the node.
 //
-// "add" holds the pin lock while it reads its request body. A GC waits for
-// that lock, and every later "add" waits behind the GC without reading its
-// body. When the requests share one HTTP/2 connection, those unread bodies
-// must not keep the rest of the first body from being sent.
+// "add" holds the pin lock while it reads its request body, and a GC waits
+// for that lock. When every later "add" waited behind the GC without reading
+// its body, and the requests shared one HTTP/2 connection, those unread
+// bodies kept the rest of the first body from being sent.
 // See https://github.com/pkcprotocol/kubo/issues/20
+//
+// A waiting GC no longer holds up later "add" requests, see
+// TestRPCStalledUploadDuringGC, so they are answered before the first one.
 func TestRPCGCDuringUploads(t *testing.T) {
 	t.Parallel()
 
@@ -44,10 +48,7 @@ func TestRPCGCDuringUploads(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			transport := &http.Transport{Protocols: new(http.Protocols)}
-			transport.Protocols.SetHTTP1(tc.proto == 1)
-			transport.Protocols.SetUnencryptedHTTP2(tc.proto == 2)
-			client := &http.Client{Transport: transport}
+			client, transport := newRPCTestClient(tc.proto)
 
 			node := harness.NewT(t).NewNode().Init()
 			node.StartDaemon("--offline")
@@ -61,59 +62,12 @@ func TestRPCGCDuringUploads(t *testing.T) {
 
 			answers := make(chan error, uploadsBehindGC+2)
 			post := func(command, contentType string, body io.Reader) {
-				answers <- func() error {
-					req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, node.APIURL()+"/api/v0/"+command, body)
-					if err != nil {
-						return err
-					}
-					req.Header.Set("Content-Type", contentType)
-					res, err := client.Do(req)
-					if err != nil {
-						return fmt.Errorf("%s: %w", command, err)
-					}
-					defer res.Body.Close()
-					msg, err := io.ReadAll(res.Body)
-					if err != nil {
-						return fmt.Errorf("%s: %w", command, err)
-					}
-					if res.StatusCode != http.StatusOK {
-						return fmt.Errorf("%s: %s: %s", command, res.Status, msg)
-					}
-					// an error after the response started leaves the status at
-					// 200, and is reported in a trailer
-					if late := res.Trailer.Get(cmdhttp.StreamErrHeader); late != "" {
-						return fmt.Errorf("%s: %s", command, late)
-					}
-					if res.ProtoMajor != tc.proto {
-						return fmt.Errorf("%s: answered over %s", command, res.Proto)
-					}
-					return nil
-				}()
+				_, err := postRPC(t.Context(), client, node, tc.proto, command, contentType, body)
+				answers <- err
 			}
-			// waits until a goroutine of the daemon has all frames in its stack
 			waitForGoroutine := func(frames ...string) {
 				t.Helper()
-				require.Eventually(t, func() bool {
-					res, err := http.Get(node.APIURL() + "/debug/pprof/goroutine?debug=2")
-					if err != nil {
-						return false
-					}
-					defer res.Body.Close()
-					dump, err := io.ReadAll(res.Body)
-					if err != nil {
-						return false
-					}
-					for stack := range strings.SplitSeq(string(dump), "\n\n") {
-						missing := false
-						for _, frame := range frames {
-							missing = missing || !strings.Contains(stack, frame)
-						}
-						if !missing {
-							return true
-						}
-					}
-					return false
-				}, 10*time.Second, 50*time.Millisecond, "no goroutine in %v", frames)
+				waitForDaemonGoroutine(t, node, frames...)
 			}
 
 			// an "add" that has the pin lock and has more to send
@@ -140,8 +94,8 @@ func TestRPCGCDuringUploads(t *testing.T) {
 				require.NoError(t, form.Close())
 				go post("add", form.FormDataContentType(), &body)
 			}
-			waitForGoroutine("AddAllAndPin", "PinLock")
-			// time for the bodies to fill what the server lets them
+			// time for the uploads to be answered, or to fill what the
+			// server lets them send
 			time.Sleep(500 * time.Millisecond)
 
 			// the rest of the first body, which everything waits for
@@ -166,4 +120,225 @@ func TestRPCGCDuringUploads(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestRPCStalledUploadDuringGC checks that an "add" whose client stops sending
+// partway through its body does not block other writes while a "repo gc" or a
+// "block rm" waits for it, and that the one that waits stops when its request
+// ends. Every request has a connection of its own, so nothing but the pin lock
+// ties them together.
+// See https://github.com/pkcprotocol/kubo/issues/21
+func TestRPCStalledUploadDuringGC(t *testing.T) {
+	t.Parallel()
+
+	const (
+		answeredWithin = 20 * time.Second
+		gaveUp         = "gave up waiting for writes in progress"
+	)
+
+	for _, proto := range []int{1, 2} {
+		for _, tc := range []struct {
+			name string
+			// command returns the command that needs the GC lock
+			command func(node *harness.Node) string
+			// frame is in the stack of the goroutine that waits for the lock
+			frame string
+		}{
+			{
+				name:    "repo gc",
+				command: func(*harness.Node) string { return "repo/gc" },
+				frame:   "kubo/gc.GC",
+			},
+			{
+				name: "block rm",
+				command: func(node *harness.Node) string {
+					return "block/rm?arg=" + node.IPFSAddStr("to remove", "--pin=false", "--cid-version=1")
+				},
+				frame: "blockstoreutil.RmBlocks",
+			},
+		} {
+			t.Run(fmt.Sprintf("HTTP/%d/%s", proto, tc.name), func(t *testing.T) {
+				t.Parallel()
+
+				node := harness.NewT(t).NewNode().Init()
+				node.StartDaemon("--offline")
+				command := tc.command(node)
+
+				type answer struct {
+					body string
+					err  error
+				}
+				// posts on a new connection and returns where the answer arrives
+				post := func(ctx context.Context, command, contentType string, body io.Reader) <-chan answer {
+					client, transport := newRPCTestClient(proto)
+					// runs before the harness stops the daemon: ending the
+					// requests is what frees a blocked node
+					t.Cleanup(transport.CloseIdleConnections)
+					answers := make(chan answer, 1)
+					go func() {
+						body, err := postRPC(ctx, client, node, proto, command, contentType, body)
+						answers <- answer{body, err}
+					}()
+					return answers
+				}
+				smallAdd := func(name string) <-chan answer {
+					var body bytes.Buffer
+					form := multipart.NewWriter(&body)
+					file, err := form.CreateFormFile("file", name)
+					require.NoError(t, err)
+					_, err = file.Write([]byte(name))
+					require.NoError(t, err)
+					require.NoError(t, form.Close())
+					return post(t.Context(), "add", form.FormDataContentType(), &body)
+				}
+				// returns the answer, which may be an error
+				await := func(what string, answers <-chan answer) answer {
+					t.Helper()
+					select {
+					case a := <-answers:
+						return a
+					case <-time.After(answeredWithin):
+						t.Fatalf("blocked: %s not answered within %s", what, answeredWithin)
+						return answer{}
+					}
+				}
+				requireSuccess := func(what string, answers <-chan answer) {
+					t.Helper()
+					a := await(what, answers)
+					require.NoError(t, a.err, what)
+					// "block rm" reports an error per block in its output
+					require.NotContains(t, a.body, `"Error"`, what)
+				}
+
+				// an "add" that has the pin lock and sends nothing more
+				stalledBody, stalledWriter := io.Pipe()
+				defer stalledWriter.CloseWithError(errors.New("test ended"))
+				stalledForm := multipart.NewWriter(stalledWriter)
+				stalled := post(t.Context(), "add", stalledForm.FormDataContentType(), stalledBody)
+				stalledFile, err := stalledForm.CreateFormFile("file", "stalled")
+				require.NoError(t, err)
+				_, err = stalledFile.Write(make([]byte, 64<<10))
+				require.NoError(t, err)
+				waitForDaemonGoroutine(t, node, "AddAllAndPin", "multipart")
+
+				// a stalled upload alone blocks nothing
+				requireSuccess("add beside the stalled add", smallAdd("before"))
+
+				waiting := post(t.Context(), command, "", nil)
+				waitForDaemonGoroutine(t, node, tc.frame)
+
+				requireSuccess("add while "+tc.name+" waits for the stalled add", smallAdd("during"))
+
+				// one with a timeout gives up when it expires
+				sep := "?"
+				if strings.Contains(command, "?") {
+					sep = "&"
+				}
+				a := await(tc.name+" with a timeout", post(t.Context(), command+sep+"timeout=1s", "", nil))
+				require.Contains(t, fmt.Sprint(a.body, a.err), gaveUp)
+
+				// one whose client goes away stops waiting
+				ctx, cancel := context.WithCancel(t.Context())
+				canceled := post(ctx, command, "", nil)
+				waitForDaemonGoroutines(t, node, 2, tc.frame)
+				cancel()
+				require.Error(t, await("cancelled "+tc.name, canceled).err)
+				waitForDaemonGoroutines(t, node, 1, tc.frame)
+
+				requireSuccess("add after "+tc.name+" gave up twice", smallAdd("after"))
+
+				// neither the stalled upload nor the one that waited for it
+				// was harmed
+				_, err = stalledFile.Write([]byte("the rest"))
+				require.NoError(t, err)
+				require.NoError(t, stalledForm.Close())
+				require.NoError(t, stalledWriter.Close())
+				requireSuccess("stalled add, once it sent the rest", stalled)
+				requireSuccess(tc.name+" that waited for the stalled add", waiting)
+			})
+		}
+	}
+}
+
+// newRPCTestClient returns a client that speaks only HTTP/1.1 (proto 1) or
+// only unencrypted HTTP/2 (proto 2).
+func newRPCTestClient(proto int) (*http.Client, *http.Transport) {
+	transport := &http.Transport{Protocols: new(http.Protocols)}
+	transport.Protocols.SetHTTP1(proto == 1)
+	transport.Protocols.SetUnencryptedHTTP2(proto == 2)
+	return &http.Client{Transport: transport}, transport
+}
+
+// postRPC sends one RPC command and returns its output, or an error unless it
+// was answered with success over the expected protocol.
+func postRPC(ctx context.Context, client *http.Client, node *harness.Node, proto int, command, contentType string, body io.Reader) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, node.APIURL()+"/api/v0/"+command, body)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", contentType)
+	res, err := client.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", command, err)
+	}
+	defer res.Body.Close()
+	msg, err := io.ReadAll(res.Body)
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", command, err)
+	}
+	if res.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("%s: %s: %s", command, res.Status, msg)
+	}
+	// an error after the response started leaves the status at 200, and is
+	// reported in a trailer
+	if late := res.Trailer.Get(cmdhttp.StreamErrHeader); late != "" {
+		return "", fmt.Errorf("%s: %s", command, late)
+	}
+	if res.ProtoMajor != proto {
+		return "", fmt.Errorf("%s: answered over %s", command, res.Proto)
+	}
+	return string(msg), nil
+}
+
+// waitForDaemonGoroutine waits until a goroutine of the daemon has all frames
+// in its stack.
+func waitForDaemonGoroutine(t *testing.T, node *harness.Node, frames ...string) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		return countDaemonGoroutines(node, frames...) > 0
+	}, 10*time.Second, 50*time.Millisecond, "no goroutine in %v", frames)
+}
+
+// waitForDaemonGoroutines waits until exactly n goroutines of the daemon have
+// all frames in their stacks.
+func waitForDaemonGoroutines(t *testing.T, node *harness.Node, n int, frames ...string) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		return countDaemonGoroutines(node, frames...) == n
+	}, 10*time.Second, 50*time.Millisecond, "not %d goroutines in %v", n, frames)
+}
+
+// countDaemonGoroutines returns how many goroutines of the daemon have all
+// frames in their stacks, or -1 if the daemon did not say.
+func countDaemonGoroutines(node *harness.Node, frames ...string) int {
+	res, err := http.Get(node.APIURL() + "/debug/pprof/goroutine?debug=2")
+	if err != nil {
+		return -1
+	}
+	defer res.Body.Close()
+	dump, err := io.ReadAll(res.Body)
+	if err != nil {
+		return -1
+	}
+	n := 0
+	for stack := range strings.SplitSeq(string(dump), "\n\n") {
+		missing := false
+		for _, frame := range frames {
+			missing = missing || !strings.Contains(stack, frame)
+		}
+		if !missing {
+			n++
+		}
+	}
+	return n
 }
